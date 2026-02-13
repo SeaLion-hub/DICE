@@ -49,7 +49,10 @@ load_dotenv(encoding="utf-8")
 # 2) 환경변수
 ENV = os.getenv("ENV", "dev")
 DATABASE_URL = os.getenv("DATABASE_URL")
-ALLOWED_ORIGINS = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "http://localhost:3000").split(",")]
+_allowed_origins_raw = os.getenv("ALLOWED_ORIGINS", "http://localhost:3000")
+ALLOWED_ORIGINS = [o.strip() for o in _allowed_origins_raw.split(",") if o.strip()]
+if not ALLOWED_ORIGINS:
+    ALLOWED_ORIGINS = ["http://localhost:3000"]
 HEALTH_REQUIRE_SEEDED = os.getenv("HEALTH_REQUIRE_SEEDED", "1")
 APIFY_WEBHOOK_TOKEN = os.getenv("APIFY_WEBHOOK_TOKEN", "change-me")
 APIFY_TOKEN = os.getenv("APIFY_TOKEN")
@@ -74,6 +77,10 @@ if REDIS_URL:
         logging.warning(f"Redis connection failed, will retry on demand: {e}")
         redis_client = None
 
+# Production에서 REDIS_URL 없으면 캐시가 워커 간 공유되지 않음
+if ENV == "production" and not REDIS_URL:
+    logging.warning("Production: REDIS_URL not set; cache will not be shared across workers.")
+
 # 3) colleges.py import
 from colleges import COLLEGES
 
@@ -89,23 +96,25 @@ app = FastAPI(title="DICE API", version="0.2.1 (Schema-Aligned + Redis Enqueue)"
 async def startup_event():
     logger.info("Initializing database connection pool...")
     init_pool()
+    # 배포 시 기본 시크릿 사용 경고
+    if ENV == "production":
+        if ALLOWED_ORIGINS == ["http://localhost:3000"] or not ALLOWED_ORIGINS:
+            logger.warning("Production: ALLOWED_ORIGINS is default or empty; set ALLOWED_ORIGINS for production domains.")
+        if APIFY_WEBHOOK_TOKEN in ("change-me", "change-me-webhook-secret"):
+            logger.warning("Using default APIFY_WEBHOOK_TOKEN; change APIFY_WEBHOOK_TOKEN in production.")
+        jwt_secret = os.getenv("JWT_SECRET")
+        if jwt_secret in ("change_me", "") or jwt_secret is None:
+            logger.warning("Using default or missing JWT_SECRET; set JWT_SECRET in production.")
 
 @app.on_event("shutdown")
 async def shutdown_event():
     logger.info("Closing database connection pool...")
     close_pool()
 
-# 6) CORS
-# 허용할 origin 리스트
-origins = [
-    "https://dice-app.kr",
-    "https://dicefront.vercel.app",  # Vercel 기본 도메인
-    "http://localhost:3000",         # 로컬 개발용
-]
-
+# 6) CORS (ALLOWED_ORIGINS 환경변수 사용)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=origins,
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],         # GET, POST, OPTIONS 등 전부 허용
     allow_headers=["*"],         # Authorization, Content-Type 등
@@ -135,8 +144,7 @@ _cache_lock = threading.Lock()
 MAX_CACHE_SIZE = 500  # 메모리 캐시 최대 크기 제한 (MVP 안정성)
 
 def cache_get(key: str) -> Any:
-    """만료되지 않은 캐시 값 반환, 없거나 만료 시 None (Redis 우선)"""
-    # Redis 사용 가능 시 Redis에서 조회
+    """만료되지 않은 캐시 값 반환, 없거나 만료 시 None (Redis 우선, production에서는 fallback 없음)"""
     global redis_client
     if redis_client:
         try:
@@ -145,9 +153,12 @@ def cache_get(key: str) -> Any:
                 logger.debug(f"Redis cache hit for key: {key}")
                 return json.loads(cached_value)
         except Exception as e:
-            logger.warning(f"Redis cache get failed, falling back to memory cache: {e}")
-    
-    # 메모리 캐시 fallback
+            logger.warning(f"Redis cache get failed: {e}")
+            if ENV == "production":
+                return None
+    elif ENV == "production":
+        return None
+    # 메모리 캐시 fallback (dev만)
     with _cache_lock:
         if key in _cache:
             expire_time, value = _cache[key]
@@ -157,14 +168,12 @@ def cache_get(key: str) -> Any:
             else:
                 del _cache[key]
                 logger.debug(f"Memory cache expired for key: {key}")
-        return None
+    return None
 
 def cache_set(key: str, value: Any, ttl: int = None):
-    """캐시 저장 (기본 TTL은 CACHE_TTL 환경변수, Redis 우선)"""
+    """캐시 저장 (기본 TTL은 CACHE_TTL 환경변수, Redis 우선, production에서는 fallback 없음)"""
     if ttl is None:
         ttl = CACHE_TTL
-    
-    # Redis 사용 가능 시 Redis에 저장
     global redis_client
     if redis_client:
         try:
@@ -172,27 +181,25 @@ def cache_set(key: str, value: Any, ttl: int = None):
             logger.debug(f"Redis cache set for key: {key}, TTL: {ttl}s")
             return
         except Exception as e:
-            logger.warning(f"Redis cache set failed, falling back to memory cache: {e}")
-    
-    # 메모리 캐시 fallback
+            logger.warning(f"Redis cache set failed: {e}")
+            if ENV == "production":
+                return
+    if ENV == "production":
+        return
+    # 메모리 캐시 fallback (dev만)
     expire_time = time.time() + ttl
     with _cache_lock:
-        # [FIX] 메모리 캐시 크기 제한: 최대 크기 초과 시 가장 오래된 항목 제거
         if len(_cache) >= MAX_CACHE_SIZE:
-            # 만료된 항목 먼저 제거 시도
             now = time.time()
             expired_keys = [k for k, (exp, _) in _cache.items() if exp < now]
             if expired_keys:
-                for k in expired_keys[:10]:  # 한 번에 최대 10개 제거
+                for k in expired_keys[:10]:
                     del _cache[k]
                 logger.debug(f"Removed {len(expired_keys)} expired cache entries")
-            
-            # 여전히 크기 초과 시 가장 오래된 항목 1개 제거
             if len(_cache) >= MAX_CACHE_SIZE:
                 oldest_key = min(_cache.items(), key=lambda x: x[1][0])[0]
                 del _cache[oldest_key]
                 logger.debug(f"Cache size limit reached, removed oldest entry: {oldest_key[:50]}...")
-        
         _cache[key] = (expire_time, value)
         logger.debug(f"Memory cache set for key: {key}, TTL: {ttl}s")
 
@@ -483,6 +490,18 @@ def health():
     except Exception as e:
         logger.error(f"Health check DB error: {e}")
         raise HTTPException(status_code=503, detail={"status": "db_unavailable", **base})
+
+    if REDIS_URL:
+        try:
+            if redis_client:
+                redis_client.ping()
+                base["redis"] = "ok"
+            else:
+                base["redis"] = "unavailable"
+        except Exception as e:
+            logger.warning(f"Health check Redis ping failed: {e}")
+            base["redis"] = "unavailable"
+
     return {"status": "ok", **base}
 
 @app.get("/notices")

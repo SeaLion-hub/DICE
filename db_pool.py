@@ -57,13 +57,15 @@ def init_pool(minconn: int = 1, maxconn: int = 10) -> SimpleConnectionPool:
         
         # Extract connection parameters with unquote for special characters
         # Using 'dbname' as the standard key for psycopg2
+        connect_timeout = int(os.getenv("DB_CONNECT_TIMEOUT", "10"))
         db_params = {
             'host': parsed.hostname,
             'port': parsed.port or 5432,
             'dbname': parsed.path.lstrip('/'),
             'user': unquote(parsed.username) if parsed.username else None,
             'password': unquote(parsed.password) if parsed.password else None,
-            'client_encoding': 'utf8'
+            'client_encoding': 'utf8',
+            'connect_timeout': connect_timeout,
         }
         
         # Remove None values
