@@ -1,7 +1,6 @@
 # main.py (프로젝트 루트 / DB풀 + 인증 + AI + FTS + majors API 통합 버전, Redis 큐 enqueue 포함)
 import os
 import logging
-import hashlib
 import psycopg2
 from psycopg2.extras import RealDictCursor, Json
 from fastapi import FastAPI, Query, HTTPException, Body, Request, Header, status, Depends
@@ -43,28 +42,20 @@ from auth_security import decode_token
 # DB Pool import (신규 표준)
 from db_pool import init_pool, close_pool, get_conn
 
-# 1) .env 로드
+# 1) .env 로드 및 설정 (Config 검증은 config 모듈 로드 시 수행됨)
 load_dotenv(encoding="utf-8")
+from config import settings
 
-# 2) 환경변수
-ENV = os.getenv("ENV", "dev")
-DATABASE_URL = os.getenv("DATABASE_URL")
-_allowed_origins_raw = os.getenv("ALLOWED_ORIGINS", "http://localhost:3000")
-ALLOWED_ORIGINS = [o.strip() for o in _allowed_origins_raw.split(",") if o.strip()]
-if not ALLOWED_ORIGINS:
-    ALLOWED_ORIGINS = ["http://localhost:3000"]
-HEALTH_REQUIRE_SEEDED = os.getenv("HEALTH_REQUIRE_SEEDED", "1")
-APIFY_WEBHOOK_TOKEN = os.getenv("APIFY_WEBHOOK_TOKEN", "change-me")
-APIFY_TOKEN = os.getenv("APIFY_TOKEN")
-CACHE_TTL = int(os.getenv("CACHE_TTL", "60"))
-AI_IN_PIPELINE = os.getenv("AI_IN_PIPELINE", "true").lower() == "true"
-
-# Redis 관련 환경변수
-REDIS_URL = os.getenv("REDIS_URL")
-QUEUE_NAME = os.getenv("QUEUE_NAME", "apify:dataset:jobs")
-
-if not DATABASE_URL:
-    raise RuntimeError("DATABASE_URL not set in environment")
+ENV = settings.env
+DATABASE_URL = settings.database_url
+ALLOWED_ORIGINS = settings.allowed_origins_list
+HEALTH_REQUIRE_SEEDED = settings.health_require_seeded
+APIFY_WEBHOOK_TOKEN = settings.apify_webhook_token
+APIFY_TOKEN = settings.apify_token
+CACHE_TTL = settings.cache_ttl
+AI_IN_PIPELINE = settings.ai_in_pipeline.lower() == "true"
+REDIS_URL = settings.redis_url
+QUEUE_NAME = settings.queue_name
 
 # Redis 클라이언트 초기화
 redis_client = None
@@ -95,16 +86,18 @@ app = FastAPI(title="DICE API", version="0.2.1 (Schema-Aligned + Redis Enqueue)"
 @app.on_event("startup")
 async def startup_event():
     logger.info("Initializing database connection pool...")
-    init_pool()
-    # 배포 시 기본 시크릿 사용 경고
+    init_pool(
+        settings.database_url,
+        minconn=settings.db_pool_min,
+        maxconn=settings.db_pool_max,
+        connect_timeout=settings.db_connect_timeout,
+    )
+    # 배포 시 기본값 사용 경고 (JWT_SECRET은 config 모듈 production validator에서 검증됨)
     if ENV == "production":
         if ALLOWED_ORIGINS == ["http://localhost:3000"] or not ALLOWED_ORIGINS:
             logger.warning("Production: ALLOWED_ORIGINS is default or empty; set ALLOWED_ORIGINS for production domains.")
         if APIFY_WEBHOOK_TOKEN in ("change-me", "change-me-webhook-secret"):
             logger.warning("Using default APIFY_WEBHOOK_TOKEN; change APIFY_WEBHOOK_TOKEN in production.")
-        jwt_secret = os.getenv("JWT_SECRET")
-        if jwt_secret in ("change_me", "") or jwt_secret is None:
-            logger.warning("Using default or missing JWT_SECRET; set JWT_SECRET in production.")
 
 @app.on_event("shutdown")
 async def shutdown_event():
@@ -394,12 +387,6 @@ def validate_normalized_item(item: dict) -> bool:
     if not item["url"].startswith(("http://", "https://")):
         return False
     return True
-
-def content_hash(college_key: str, title: str, url: str, published_at: Optional[datetime]) -> str:
-    """중복 방지를 위한 해시 생성"""
-    date_str = published_at.isoformat() if published_at else "no-date"
-    content = f"{college_key}|{title}|{url}|{date_str}"
-    return hashlib.sha256(content.encode()).hexdigest()
 
 # UPSERT SQL (search_vector 사용) — summary_ai 제거
 UPSERT_SQL = """
@@ -901,19 +888,7 @@ def verify_eligibility_endpoint(notice_id: str, profile: UserProfile):
     
     except Exception as e:
         logger.error(f"AI verification failed: {e}", exc_info=True)
-        # [수정] 오류 발생 시에도 프론트엔드가 기대하는 상세 형식으로 반환합니다.
-        return {
-            "eligibility": "BORDERLINE",
-            "suitable": True,
-            "criteria_results": {
-                "pass": [],
-                "fail": [],
-                "verify": ["자격 검증 중 오류가 발생했습니다."]
-            },
-            "reason_codes": ["VERIFICATION_ERROR"],
-            "reasons_human": ["자격 검증 중 서버 오류가 발생했습니다. (관리자 문의)"],
-            "missing_info": [],
-        }
+        raise HTTPException(status_code=500, detail="Eligibility check failed")
 
 # =========================
 # 검색어 제안 API (오타 교정 + 연관 검색어)
@@ -1023,8 +998,7 @@ def suggest_search(
             
     except Exception as e:
         logger.error(f"Error in search suggest: {e}", exc_info=True)
-        # 오류 발생 시에도 빈 결과 반환 (서비스 중단 방지)
-        return {"corrections": [], "related": []}
+        raise HTTPException(status_code=503, detail="Search suggest temporarily unavailable")
     
     return results
 

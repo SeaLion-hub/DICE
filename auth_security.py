@@ -2,17 +2,16 @@
 auth_security.py
 비밀번호 해시/검증 및 JWT 토큰 발급/검증 유틸리티
 
-환경변수:
-- JWT_SECRET (필수): JWT 서명용 시크릿 키
-- JWT_EXPIRES_MIN (선택, 기본 1440): 토큰 만료 시간(분)
+설정은 config.settings에서 로드 (JWT_SECRET, JWT_EXPIRES_MIN 등).
 """
 
-import os
 import time
 from typing import Any, Dict, Optional
 
 import bcrypt
 import jwt
+
+from config import settings
 
 
 # ============================================================================
@@ -20,11 +19,8 @@ import jwt
 # ============================================================================
 
 def _get_secret() -> str:
-    """JWT_SECRET 환경변수 로드 (없으면 RuntimeError)"""
-    secret = os.getenv("JWT_SECRET")
-    if not secret:
-        raise RuntimeError("JWT secret missing")
-    return secret
+    """JWT 시크릿 (config에서 로드)"""
+    return settings.jwt_secret
 
 
 def _now() -> int:
@@ -117,7 +113,7 @@ def create_access_token(
     
     # 만료 시간 설정
     if expires_min is None:
-        expires_min = int(os.getenv("JWT_EXPIRES_MIN", "1440"))
+        expires_min = settings.jwt_expires_min
     
     # 페이로드 구성
     now = _now()

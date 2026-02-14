@@ -24,6 +24,8 @@ from ai_processor import (
     extract_detailed_hashtags,
 )
 from calendar_utils import extract_ai_time_window
+from schemas.qualification_schema import validate_qualification_ai, validate_ai_dates
+from utils.content_hash import content_hash
 # _to_utc_ts 함수 import
 try:
     from main import _to_utc_ts
@@ -489,19 +491,6 @@ def validate_normalized_item(item: dict) -> bool:
 
     # 모든 검증 통과
     return True
-
-def content_hash(college_key: str, title: str, url: str, published_at: Optional[datetime]) -> str:
-    """공지사항 내용 기반 고유 해시 생성 (중복 방지용)"""
-    url = url.rstrip('/') # URL 끝 '/' 제거하여 정규화
-    date_str = published_at.strftime('%Y-%m-%d') if published_at else "" # 날짜 부분만 사용 (시간 제외)
-    # 제목 정규화: 특정 문자 제거, 소문자 변환, 공백 정리
-    title_normalized = re.sub(r'[\'\"\[\]''"""]', '', title) # 따옴표, 대괄호 제거
-    title_normalized = re.sub(r'\s+', ' ', title_normalized.lower().strip()) # 소문자, 공백 정리
-
-    # 해시 생성 기준 문자열 조합
-    base = f"{college_key}|{title_normalized}|{url}|{date_str}"
-    h = hashlib.sha256(base.encode('utf-8')).hexdigest()
-    return h
 
 
 # --- 기존 Apify 헬퍼 함수 (get_latest_run_for_task, fetch_dataset_items) ---
@@ -978,14 +967,17 @@ def run(
                     if not isinstance(structured_payload, dict):
                         structured_payload = {}
 
-                    # 일정 필드
+                    # 일정 필드 (검증 후 범위 밖이면 None)
                     start_at_ai, end_at_ai = extract_ai_time_window(
                         structured_payload,
                         norm_item.get("title") or ""
                     )
+                    start_at_ai, end_at_ai = validate_ai_dates(start_at_ai, end_at_ai)
 
-                    # 자격요건/세부태그 결과
-                    qualification_ai = structured_payload
+                    # 자격요건/세부태그 결과 (스키마 검증 통과 시에만 저장)
+                    qualification_ai = validate_qualification_ai(structured_payload)
+                    if qualification_ai is None:
+                        qualification_ai = {}
 
                     detailed_hashtags = detailed_hashtags_map.get(item_hash, [])
                     if not isinstance(detailed_hashtags, list):

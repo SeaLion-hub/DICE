@@ -9,11 +9,14 @@ from uuid import UUID
 import os 
 from pydantic import BaseModel # API 요청 본문을 위한 임포트
 
+from auth_deps import get_admin_user
+
 # [수정] 3가지 AI/로직 함수 + 1개 날짜 유틸 함수 임포트
 try:
     from ai_processor import extract_detailed_hashtags, extract_structured_info
     from comparison_logic import check_suitability
-    from calendar_utils import extract_ai_time_window # [유지] 날짜 추출기 임포트
+    from calendar_utils import extract_ai_time_window
+    from schemas.qualification_schema import validate_qualification_ai, validate_ai_dates
 except ImportError:
     # ... (기존 mock 함수들) ...
     logging.warning("Using mock extract_detailed_hashtags function!")
@@ -27,15 +30,17 @@ except ImportError:
          logging.warning("Using mock check_suitability function!")
          return {"eligibility": "BORDERLINE", "match_percentage": 50.0}
     
-    # [유지] 날짜 추출기 Mock 함수
     def extract_ai_time_window(structured_info: dict, notice_title: str) -> tuple:
         logging.warning("Using mock extract_ai_time_window function!")
         from datetime import datetime, timezone, timedelta
         if "마감" in notice_title:
              kst = timezone(timedelta(hours=9))
-             # (None, <datetime 객체>)
              return (None, datetime.now(kst) + timedelta(days=5))
         return (None, None)
+    def validate_qualification_ai(data: dict):
+        return data if isinstance(data, dict) and not data.get("error") else None
+    def validate_ai_dates(start_at, end_at):
+        return (start_at, end_at)
 
 
 logger = logging.getLogger("dice-api.admin")
@@ -50,7 +55,7 @@ ADMIN_BODY_HTML_PATH = os.path.join(current_dir, "admin_body.html")
 
 # 1. 세부 해시태그 관리자 페이지
 @router.get("/dashboard_hashtags", response_class=FileResponse)
-async def get_admin_hashtag_dashboard():
+async def get_admin_hashtag_dashboard(user: dict = Depends(get_admin_user)):
     """관리자용 세부 해시태그 추출 대시보드 HTML을 반환합니다."""
     if not os.path.exists(ADMIN_HASHTAG_HTML_PATH):
         logger.error(f"Admin HTML file not found at: {ADMIN_HASHTAG_HTML_PATH}")
@@ -59,7 +64,7 @@ async def get_admin_hashtag_dashboard():
 
 # 2. 지원자격/비교 관리자 페이지
 @router.get("/dashboard_compare", response_class=FileResponse)
-async def get_admin_compare_dashboard():
+async def get_admin_compare_dashboard(user: dict = Depends(get_admin_user)):
     """관리자용 지원자격 추출 및 비교 테스트 대시보드 HTML을 반환합니다."""
     if not os.path.exists(ADMIN_COMPARE_HTML_PATH):
         logger.error(f"Admin HTML file not found at: {ADMIN_COMPARE_HTML_PATH}")
@@ -68,7 +73,7 @@ async def get_admin_compare_dashboard():
 
 # 3. [신규] 본문 수정 관리자 페이지
 @router.get("/dashboard_body", response_class=FileResponse)
-async def get_admin_body_dashboard():
+async def get_admin_body_dashboard(user: dict = Depends(get_admin_user)):
     """관리자용 공지사항 본문(body_text) 수정 대시보드 HTML을 반환합니다."""
     if not os.path.exists(ADMIN_BODY_HTML_PATH):
         logger.error(f"Admin HTML file not found at: {ADMIN_BODY_HTML_PATH}")
@@ -79,6 +84,7 @@ async def get_admin_body_dashboard():
 # 4. 공지사항 목록 API (기존)
 @router.get("/api/notices")
 async def get_notices_for_admin(
+    user: dict = Depends(get_admin_user),
     limit: int = 100, 
     offset: int = 0,
     sort_by: str = Query("recent", description="Sort order: 'missing_tags', 'missing_quals', 'recent'")
@@ -157,7 +163,7 @@ async def get_notices_for_admin(
 
 # 5. [수정] 공지사항 상세 API (본문 수정용)
 @router.get("/api/notice-detail/{notice_id}")
-async def get_notice_detail_for_admin(notice_id: UUID): # (FastAPI는 UUID로 검증)
+async def get_notice_detail_for_admin(notice_id: UUID, user: dict = Depends(get_admin_user)): # (FastAPI는 UUID로 검증)
     """(본문 수정용) 단일 공지사항의 전체 본문(body_text)을 가져옵니다."""
     query = "SELECT id, title, url, body_text FROM notices WHERE id = %s"
     try:
@@ -184,7 +190,7 @@ class BodyUpdateRequest(BaseModel):
     body_text: str
 
 @router.post("/api/update-body")
-async def api_update_body_text(payload: BodyUpdateRequest):
+async def api_update_body_text(payload: BodyUpdateRequest, user: dict = Depends(get_admin_user)):
     """(본문 수정용) 공지사항의 body_text를 수동으로 업데이트합니다."""
     query = """
         UPDATE notices 
@@ -220,7 +226,7 @@ async def api_update_body_text(payload: BodyUpdateRequest):
 
 # 7. 세부 해시태그 추출 API
 @router.post("/api/extract-detailed-hashtags")
-async def api_extract_detailed_hashtags(payload: dict):
+async def api_extract_detailed_hashtags(payload: dict, user: dict = Depends(get_admin_user)):
     # ... (기존 코드) ...
     notice_id = payload.get("notice_id")
     main_categories = payload.get("main_categories") 
@@ -257,7 +263,7 @@ async def api_extract_detailed_hashtags(payload: dict):
 
 # 8. 지원자격(JSON) 추출 API [수정됨 - 날짜 추출 로직 제거]
 @router.post("/api/extract-qualifications")
-async def api_extract_qualifications(payload: dict):
+async def api_extract_qualifications(payload: dict, user: dict = Depends(get_admin_user)):
     notice_id = payload.get("notice_id")
     main_category = payload.get("main_category") 
     if not notice_id or not main_category:
@@ -281,13 +287,14 @@ async def api_extract_qualifications(payload: dict):
         
         # 2. AI로 구조화된 정보(JSON) 추출
         qual_json_dict = extract_structured_info(title, body_text, main_category)
+        qual_to_save = validate_qualification_ai(qual_json_dict)
+        if qual_to_save is None:
+            qual_to_save = None  # store NULL when validation fails
         
-        # 3. [제거] 날짜 추출 로직 (별도 API로 분리됨)
-        
-        # 4. DB에 JSON만 저장
+        # 3. DB에 JSON만 저장 (검증 통과 시에만, 실패 시 NULL)
         with get_conn() as conn:
             with conn.cursor() as cur:
-                qual_json_string = json.dumps(qual_json_dict, ensure_ascii=False)
+                qual_json_string = json.dumps(qual_to_save, ensure_ascii=False) if qual_to_save is not None else None
                 
                 # [수정] 쿼리에서 start_at_ai, end_at_ai 제거
                 cur.execute(
@@ -314,19 +321,14 @@ async def api_extract_qualifications(payload: dict):
         raise
     except Exception as e:
         logger.error(f"AI extraction (structured) API error for {notice_id}: {e}", exc_info=True)
-        # [신규] 실패 시에도 오류 JSON을 반환
-        error_response = {"error": f"AI processing error: {e}"}
-        return {
-            "notice_id": notice_id,
-            "ai_extracted_json": error_response
-        }
+        raise HTTPException(status_code=502, detail="AI extraction failed")
 
 # 9. [신규] 날짜 추출 API (기존 JSON 기반)
 class NoticeIdPayload(BaseModel):
      notice_id: UUID
 
 @router.post("/api/extract-dates")
-async def api_extract_dates(payload: NoticeIdPayload):
+async def api_extract_dates(payload: NoticeIdPayload, user: dict = Depends(get_admin_user)):
     """
     (신규) DB에 저장된 qualification_ai JSON을 기반으로
     start_at_ai와 end_at_ai를 추출(재추출)하여 저장합니다.
@@ -350,8 +352,9 @@ async def api_extract_dates(payload: NoticeIdPayload):
         if not qual_json_dict or (isinstance(qual_json_dict, dict) and qual_json_dict.get("error")):
             raise HTTPException(status_code=400, detail="Qualification JSON not found or is invalid. Please extract qualifications first.")
         
-        # 3. [신규] 기존 JSON에서 날짜(start_at, end_at) 추출
+        # 3. 기존 JSON에서 날짜 추출 후 범위 검증
         start_at, end_at = extract_ai_time_window(qual_json_dict, title)
+        start_at, end_at = validate_ai_dates(start_at, end_at)
         
         # 4. DB에 날짜만 업데이트
         with get_conn() as conn:
@@ -387,7 +390,7 @@ async def api_extract_dates(payload: NoticeIdPayload):
 
 # 10. 적합도 비교 API (기존 9번)
 @router.post("/api/compare-notice")
-async def api_compare_notice(payload: dict):
+async def api_compare_notice(payload: dict, user: dict = Depends(get_admin_user)):
     # ... (기존 코드) ...
     notice_json_from_client = payload.get("notice_json")
     user_profile = payload.get("user_profile")

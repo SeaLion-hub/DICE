@@ -28,7 +28,7 @@ def get_current_user(request: Request) -> dict:
         request: FastAPI Request 객체
     
     Returns:
-        사용자 정보 딕셔너리 {"id": <uuid>, "email": <str>, "created_at": <datetime>}
+        사용자 정보 딕셔너리 {"id": <uuid>, "email": <str>, "created_at": <datetime>, "role": <str>}
     
     Raises:
         HTTPException(401): 인증 실패 (토큰 없음/만료/위조, 사용자 없음)
@@ -99,7 +99,7 @@ def get_current_user(request: Request) -> dict:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 cur.execute(
                     """
-                    SELECT id, email, created_at
+                    SELECT id, email, created_at, role
                     FROM users
                     WHERE id = %s
                     """,
@@ -126,6 +126,24 @@ def get_current_user(request: Request) -> dict:
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Database error"
         )
+
+
+# ============================================================================
+# 관리자 전용 의존성
+# ============================================================================
+
+def get_admin_user(request: Request) -> dict:
+    """
+    get_current_user를 호출한 뒤 role이 'admin'인지 검사합니다.
+    admin이 아니면 HTTP 403을 발생시킵니다.
+    """
+    user = get_current_user(request)
+    if user.get("role") != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin access required"
+        )
+    return user
 
 
 # ============================================================================

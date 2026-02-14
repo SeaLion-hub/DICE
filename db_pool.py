@@ -3,9 +3,9 @@ db_pool.py - PostgreSQL connection pool utility for FastAPI application
 
 Provides global connection pool management using psycopg2's SimpleConnectionPool.
 Thread-safe connection pooling to improve performance and resource utilization.
+Call init_pool(database_url, minconn=..., maxconn=...) at app startup (e.g. from config).
 """
 
-import os
 import logging
 from contextlib import contextmanager
 from typing import Optional, Generator
@@ -13,7 +13,7 @@ from urllib.parse import urlparse, unquote
 import psycopg2
 import psycopg2.extensions
 from psycopg2.pool import SimpleConnectionPool, PoolError
-from fastapi import HTTPException  # <-- 1. HTTPException을 import 합니다
+from fastapi import HTTPException
 
 # Module-level logger
 logger = logging.getLogger(__name__)
@@ -22,68 +22,57 @@ logger = logging.getLogger(__name__)
 _pool: Optional[SimpleConnectionPool] = None
 
 
-def init_pool(minconn: int = 1, maxconn: int = 10) -> SimpleConnectionPool:
+def init_pool(
+    database_url: str,
+    minconn: int = 1,
+    maxconn: int = 10,
+    connect_timeout: int = 10,
+) -> SimpleConnectionPool:
     """
     Initialize the global connection pool.
-    
-    Creates a SimpleConnectionPool using DATABASE_URL from environment.
+
     If pool already exists, returns the existing pool without recreating.
-    
+
     Args:
-        minconn: Minimum number of connections to maintain
-        maxconn: Maximum number of connections allowed
-        
+        database_url: PostgreSQL connection URL (e.g. from config).
+        minconn: Minimum number of connections to maintain.
+        maxconn: Maximum number of connections allowed.
+        connect_timeout: Connection timeout in seconds.
+
     Returns:
-        SimpleConnectionPool instance
-        
+        SimpleConnectionPool instance.
+
     Raises:
-        RuntimeError: If DATABASE_URL not set or pool initialization fails
+        RuntimeError: If database_url is empty or pool initialization fails.
     """
     global _pool
-    
-    # Return existing pool if already initialized
+
     if _pool is not None:
         logger.debug("Connection pool already initialized, returning existing pool")
         return _pool
-    
-    # Get DATABASE_URL from environment
-    database_url = os.getenv("DATABASE_URL")
+
     if not database_url:
-        raise RuntimeError("DATABASE_URL not set in environment")
-    
-    # Parse the database URL
+        raise RuntimeError("database_url must be set")
+
     try:
         parsed = urlparse(database_url)
-        
-        # Extract connection parameters with unquote for special characters
-        # Using 'dbname' as the standard key for psycopg2
-        connect_timeout = int(os.getenv("DB_CONNECT_TIMEOUT", "10"))
         db_params = {
-            'host': parsed.hostname,
-            'port': parsed.port or 5432,
-            'dbname': parsed.path.lstrip('/'),
-            'user': unquote(parsed.username) if parsed.username else None,
-            'password': unquote(parsed.password) if parsed.password else None,
-            'client_encoding': 'utf8',
-            'connect_timeout': connect_timeout,
+            "host": parsed.hostname,
+            "port": parsed.port or 5432,
+            "dbname": parsed.path.lstrip("/"),
+            "user": unquote(parsed.username) if parsed.username else None,
+            "password": unquote(parsed.password) if parsed.password else None,
+            "client_encoding": "utf8",
+            "connect_timeout": connect_timeout,
         }
-        
-        # Remove None values
         db_params = {k: v for k, v in db_params.items() if v is not None}
-        
     except Exception as e:
-        raise RuntimeError(f"Failed to parse DATABASE_URL: {e}") from e
-    
-    # Create the connection pool
+        raise RuntimeError(f"Failed to parse database_url: {e}") from e
+
     try:
-        _pool = SimpleConnectionPool(
-            minconn,
-            maxconn,
-            **db_params
-        )
+        _pool = SimpleConnectionPool(minconn, maxconn, **db_params)
         logger.info(f"Connection pool initialized (min={minconn}, max={maxconn})")
         return _pool
-        
     except psycopg2.Error as e:
         raise RuntimeError(f"Failed to initialize connection pool: {e}") from e
     except Exception as e:
@@ -129,9 +118,8 @@ def get_conn() -> Generator[psycopg2.extensions.connection, None, None]:
     """
     global _pool
     
-    # Auto-initialize pool if needed
     if _pool is None:
-        init_pool()
+        raise RuntimeError("Connection pool not initialized; call init_pool(database_url, ...) at startup")
     
     conn = None
     try:
