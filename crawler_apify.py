@@ -1,5 +1,4 @@
 # crawler_apify.py (raw_text 저장 및 정제 로직 포함)
-import os
 import time
 import json
 import hashlib
@@ -10,7 +9,6 @@ import datetime as dt
 from datetime import datetime, timezone
 from urllib.parse import urlencode, urlparse, urljoin
 from psycopg2.extras import RealDictCursor, Json
-from dotenv import load_dotenv
 from typing import Optional, Dict, Any, List, Tuple
 from html import unescape
 from bs4 import BeautifulSoup
@@ -139,16 +137,16 @@ def clean_body_text(raw_text: str, college_key: Optional[str] = None) -> str:
     return text.strip()
 
 
-load_dotenv(encoding="utf-8")
+from config import settings
 
-APIFY_TOKEN = os.getenv("APIFY_TOKEN")
-DATABASE_URL = os.getenv("DATABASE_URL")
-AI_IN_PIPELINE = os.getenv("AI_IN_PIPELINE", "true").lower() == "true"
-AI_SLEEP_SEC = float(os.getenv("AI_SLEEP_SEC", "1.0"))
-AI_BATCH_SIZE = int(os.getenv("AI_BATCH_SIZE", "10"))
-AI_STEP2_SLEEP_SEC = float(os.getenv("AI_STEP2_SLEEP_SEC", str(AI_SLEEP_SEC)))
-AI_STEP3_SLEEP_SEC = float(os.getenv("AI_STEP3_SLEEP_SEC", str(AI_SLEEP_SEC)))
-AI_MAX_RETRIES = int(os.getenv("AI_MAX_RETRIES", "2"))
+APIFY_TOKEN = settings.apify_token
+DATABASE_URL = settings.database_url
+AI_IN_PIPELINE = settings.ai_in_pipeline.lower() == "true"
+AI_SLEEP_SEC = settings.ai_sleep_sec
+AI_BATCH_SIZE = settings.ai_batch_size
+AI_STEP2_SLEEP_SEC = settings.ai_step2_sleep_sec_resolved
+AI_STEP3_SLEEP_SEC = settings.ai_step3_sleep_sec_resolved
+AI_MAX_RETRIES = settings.ai_max_retries
 
 if not APIFY_TOKEN:
     raise RuntimeError("APIFY_TOKEN not set")

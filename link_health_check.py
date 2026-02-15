@@ -4,7 +4,6 @@ link_health_check.py
 Check URL health status for notices and update database
 """
 
-import os
 import sys
 import time
 import argparse
@@ -14,15 +13,13 @@ from typing import Optional, Tuple, List, Dict, Any
 import requests
 import psycopg2
 from psycopg2.extras import RealDictCursor
-from dotenv import load_dotenv
 
-# Load environment variables
-load_dotenv()
+from config import settings
 
 # Configuration
-DATABASE_URL = os.getenv("DATABASE_URL")
-LINK_CHECK_TIMEOUT = float(os.getenv("LINK_CHECK_TIMEOUT", "6.0"))
-LINK_CHECK_BATCH = int(os.getenv("LINK_CHECK_BATCH", "300"))
+DATABASE_URL = settings.database_url
+LINK_CHECK_TIMEOUT = settings.link_check_timeout
+LINK_CHECK_BATCH = settings.link_check_batch
 
 # Request headers to mimic browser
 HEADERS = {

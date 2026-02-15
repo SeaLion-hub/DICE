@@ -5,7 +5,7 @@ from typing import Any, Dict, Iterable, List
 import psycopg2
 from psycopg2.extras import RealDictCursor, Json  # Json 추가
 from psycopg2 import errors as pg_errors
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from auth_schemas import (
     RegisterRequest,
@@ -19,6 +19,7 @@ from auth_schemas import (
 from auth_security import hash_password, verify_password, create_access_token
 from auth_deps import get_current_user
 from db_pool import get_conn
+from rate_limit import limiter
 
 PROFILE_SCHEMA_PATCH_SQL = [
     """
@@ -121,7 +122,8 @@ def _norm_email(email: str) -> str:
 # 1) 회원가입 POST /auth/register
 # ============================================================================
 @router.post("/register", response_model=AuthTokenResponse, status_code=status.HTTP_201_CREATED)
-async def register(req: RegisterRequest):
+@limiter.limit("5/minute")
+async def register(request: Request, req: RegisterRequest):
     """
     회원가입
 
@@ -188,7 +190,8 @@ async def register(req: RegisterRequest):
 # 2) 로그인 POST /auth/login
 # ============================================================================
 @router.post("/login", response_model=AuthTokenResponse)
-async def login(req: LoginRequest):
+@limiter.limit("5/minute")
+async def login(request: Request, req: LoginRequest):
     """
     로그인
 
@@ -349,6 +352,7 @@ async def update_profile(
         )
     lang_scores_json = Json(req.language_scores or {})  # JSONB 안전 저장
 
+    conn = None
     try:
         with get_conn() as conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -485,7 +489,8 @@ async def update_profile(
     except HTTPException:
         raise
     except psycopg2.Error as db_err:
-        conn.rollback()
+        if conn is not None:
+            conn.rollback()
         detail = getattr(getattr(db_err, "diag", None), "message_detail", None) or str(db_err)
         logger.error(f"Profile update failed: {db_err}")
         raise HTTPException(

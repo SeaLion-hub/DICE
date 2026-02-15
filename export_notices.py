@@ -9,21 +9,17 @@ CSV (notices_export.csv) 파일로 추출하는 스크립트.
   pip install psycopg2-binary python-dotenv
 """
 
-import os
 import csv
-import psycopg2
-from dotenv import load_dotenv
 import logging
+import psycopg2
+
+from config import settings
 
 # 로깅 설정
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
 logger = logging.getLogger("export")
 
-# .env 파일에서 환경 변수 로드 (UTF-8 인코딩 명시)
-load_dotenv(encoding="utf-8")
-
-# 환경 변수 로드
-DATABASE_URL = os.getenv("DATABASE_URL")
+DATABASE_URL = settings.database_url
 OUTPUT_FILE = "notices_export.csv"
 
 def export_data():

@@ -1,6 +1,5 @@
 import json
 import logging
-import os
 import signal
 import sys
 import time
@@ -8,18 +7,16 @@ from datetime import datetime, timezone
 from typing import Optional, Tuple
 
 import redis
-from dotenv import load_dotenv
 
+from config import settings
 from crawler_apify import run as run_crawler
 
-load_dotenv(encoding="utf-8")
-
-REDIS_URL = os.getenv("REDIS_URL")
-QUEUE_NAME = os.getenv("QUEUE_NAME", "apify:dataset:jobs")
-QUEUE_TIMEOUT = int(os.getenv("QUEUE_WORKER_TIMEOUT", "30"))
-RETRY_SLEEP = int(os.getenv("QUEUE_WORKER_RETRY_SLEEP", "5"))
-MAX_JOB_RETRIES = int(os.getenv("QUEUE_WORKER_MAX_RETRIES", "3"))
-CRAWL_LAST_SUCCESS_TTL_DAYS = int(os.getenv("CRAWL_LAST_SUCCESS_TTL_DAYS", "7"))
+REDIS_URL = settings.redis_url
+QUEUE_NAME = settings.queue_name
+QUEUE_TIMEOUT = settings.queue_worker_timeout
+RETRY_SLEEP = settings.queue_worker_retry_sleep
+MAX_JOB_RETRIES = settings.queue_worker_max_retries
+CRAWL_LAST_SUCCESS_TTL_DAYS = settings.crawl_last_success_ttl_days
 
 
 logger = logging.getLogger("redis-worker")

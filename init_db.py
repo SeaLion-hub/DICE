@@ -1,14 +1,10 @@
 # init_db.py
-import os
 from urllib.parse import urlsplit, unquote
 import psycopg2
-from dotenv import load_dotenv
 
-load_dotenv(encoding="utf-8")
+from config import settings
 
-dsn = os.getenv("DATABASE_URL")
-if not dsn:
-    raise RuntimeError("DATABASE_URL not set")
+dsn = settings.database_url
 
 u = urlsplit(dsn)
 params = dict(

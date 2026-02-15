@@ -1,18 +1,15 @@
 # ai_processor.py (배치 분류 기능 추가 + 디버깅 추가)
 import google.generativeai as genai
-import os
 import re
 import json
-from dotenv import load_dotenv
 from typing import Dict, Any, List
 
-load_dotenv()
+from config import settings
 
-# --- API 설정 (기존과 동일) ---
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-if not GEMINI_API_KEY:
-    raise ValueError("GEMINI_API_KEY not found in .env file")
-genai.configure(api_key=GEMINI_API_KEY)
+# --- API 설정 (config에서 로드) ---
+if not settings.gemini_api_key:
+    raise ValueError("GEMINI_API_KEY not found; set it in .env or config")
+genai.configure(api_key=settings.gemini_api_key)
 
 generation_config = genai.GenerationConfig(
     temperature=0.1,
@@ -30,7 +27,7 @@ safety_settings = [
 ]
 
 model = genai.GenerativeModel(
-    model_name=os.getenv("GEMINI_MODEL", "gemini-1.5-flash"), 
+    model_name=settings.gemini_model,
     generation_config=generation_config,
     safety_settings=safety_settings,
 )

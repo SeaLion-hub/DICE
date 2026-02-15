@@ -1,10 +1,16 @@
 # main.py (프로젝트 루트 / DB풀 + 인증 + AI + FTS + majors API 통합 버전, Redis 큐 enqueue 포함)
 import os
 import logging
+import uuid
 import psycopg2
 from psycopg2.extras import RealDictCursor, Json
 from fastapi import FastAPI, Query, HTTPException, Body, Request, Header, status, Depends
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from slowapi.errors import RateLimitExceeded
+
+from rate_limit import limiter
 from dotenv import load_dotenv
 from datetime import datetime, timezone
 import datetime as dt
@@ -81,6 +87,7 @@ logger = logging.getLogger("dice-api")
 
 # 5) FastAPI 앱
 app = FastAPI(title="DICE API", version="0.2.1 (Schema-Aligned + Redis Enqueue)", docs_url="/docs", redoc_url="/redoc")
+app.state.limiter = limiter
 
 # --- DB 풀 이벤트 핸들러 ---
 @app.on_event("startup")
@@ -112,6 +119,80 @@ app.add_middleware(
     allow_methods=["*"],         # GET, POST, OPTIONS 등 전부 허용
     allow_headers=["*"],         # Authorization, Content-Type 등
 )
+
+
+# 6a) Request ID 미들웨어 (로그 추적용)
+@app.middleware("http")
+async def add_request_id(request: Request, call_next):
+    request_id = str(uuid.uuid4())
+    request.state.request_id = request_id
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = request_id
+    return response
+
+# 6b) 공통 에러 응답 형식 (error.code, error.message, details)
+def _error_response(status_code: int, code: str, message: str, details: Any = None) -> JSONResponse:
+    body: Dict[str, Any] = {"error": {"code": code, "message": message}}
+    if details is not None:
+        body["details"] = details
+    return JSONResponse(status_code=status_code, content=body)
+
+# HTTP 상태별 기본 코드 매핑
+_HTTP_STATUS_TO_CODE = {
+    400: "BAD_REQUEST",
+    401: "UNAUTHORIZED",
+    403: "FORBIDDEN",
+    404: "NOT_FOUND",
+    422: "VALIDATION_ERROR",
+    500: "INTERNAL_SERVER_ERROR",
+    502: "BAD_GATEWAY",
+    503: "SERVICE_UNAVAILABLE",
+}
+# health 등에서 사용하는 status 값 -> 한글 메시지
+_STATUS_TO_MESSAGE = {
+    "migrations_pending": "마이그레이션이 적용되지 않았습니다.",
+    "seeding_pending": "초기 데이터가 준비되지 않았습니다.",
+    "db_unavailable": "데이터베이스를 사용할 수 없습니다.",
+}
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
+    request_id = getattr(request.state, "request_id", None)
+    if request_id:
+        logger.warning("HTTPException status=%s request_id=%s", exc.status_code, request_id)
+    detail = exc.detail
+    if isinstance(detail, dict):
+        status_key = detail.get("status")
+        code = status_key if status_key in _STATUS_TO_MESSAGE else _HTTP_STATUS_TO_CODE.get(exc.status_code, "ERROR")
+        message = _STATUS_TO_MESSAGE.get(status_key) or detail.get("message") or "오류가 발생했습니다."
+        return _error_response(exc.status_code, code, message, details=detail)
+    code = _HTTP_STATUS_TO_CODE.get(exc.status_code, "ERROR")
+    message = str(detail) if detail else "오류가 발생했습니다."
+    return _error_response(exc.status_code, code, message)
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+    request_id = getattr(request.state, "request_id", None)
+    if request_id:
+        logger.warning("ValidationError request_id=%s errors=%s", request_id, exc.errors())
+    errors = exc.errors()
+    message = "입력값 검증에 실패했습니다."
+    details = [{"loc": e.get("loc"), "msg": e.get("msg")} for e in errors]
+    return _error_response(422, "VALIDATION_ERROR", message, details=details)
+
+@app.exception_handler(RateLimitExceeded)
+async def rate_limit_exceeded_handler(request: Request, exc: RateLimitExceeded) -> JSONResponse:
+    request_id = getattr(request.state, "request_id", None)
+    if request_id:
+        logger.warning("RateLimitExceeded request_id=%s", request_id)
+    return _error_response(429, "RATE_LIMIT_EXCEEDED", "요청 한도를 초과했습니다. 잠시 후 다시 시도해 주세요.")
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    request_id = getattr(request.state, "request_id", None)
+    logger.error("Unhandled exception request_id=%s: %s", request_id, exc, exc_info=True)
+    return _error_response(500, "INTERNAL_SERVER_ERROR", "서버 오류가 발생했습니다.")
 
 # 7) 인증 라우터 등록
 app.include_router(auth_router, tags=["auth"])
@@ -762,6 +843,7 @@ def get_notice(notice_id: str):
     return notice
 
 @app.post("/apify/webhook")
+@limiter.limit("30/minute")
 def apify_webhook_redis(
     request: Request,
     payload: ApifyWebhookPayload = Body(...)

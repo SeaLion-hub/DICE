@@ -9,38 +9,28 @@ Usage:
   python backfill_ai.py --since=2024-01-01  # Filter by date
 """
 
-import os
 import sys
 import time
 import json
 import argparse
-import psycopg2
-from psycopg2.extras import RealDictCursor, Json # Json 추가
-from datetime import datetime, timedelta
-
-from typing import Optional, Dict, Any
 import logging
+import psycopg2
+from psycopg2.extras import RealDictCursor, Json
+from datetime import datetime, timedelta
+from typing import Optional, Dict, Any
 
-# Import AI processor (수정됨: extract_notice_info 대신 분류/추출 함수 임포트)
+from config import settings
 from ai_processor import classify_notice_category, extract_structured_info
 from calendar_utils import extract_ai_time_window
-# extract_hashtags_from_title 는 더 이상 사용하지 않음
-
-from dotenv import load_dotenv
-load_dotenv(dotenv_path=".env", override=True)
 
 # Setup
-load_dotenv(encoding="utf-8")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
 logger = logging.getLogger("backfill")
 
 # Environment
-DATABASE_URL = os.getenv("DATABASE_URL")
-BATCH_SIZE = int(os.getenv("AI_BACKFILL_BATCH", "30"))
-SLEEP_SEC = float(os.getenv("AI_SLEEP_SEC", "0.8")) # API 호출 간 지연 시간
-
-if not DATABASE_URL:
-    raise RuntimeError("DATABASE_URL not set")
+DATABASE_URL = settings.database_url
+BATCH_SIZE = 30
+SLEEP_SEC = settings.ai_sleep_sec
 
 # Queries (수정됨: SQL 파라미터 순서 변경 없음, 값 할당 방식 변경)
 QUERY_AI_FIELDS_MISSING = """

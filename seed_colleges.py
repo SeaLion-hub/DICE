@@ -1,16 +1,11 @@
 # seed_colleges.py
-import os
 from urllib.parse import urlsplit, unquote
 import psycopg2
 from psycopg2.extras import execute_values
-from dotenv import load_dotenv
 
-# .env 로드 (UTF-8)
-load_dotenv(encoding="utf-8")
+from config import settings
 
-dsn = os.getenv("DATABASE_URL")
-if not dsn:
-    raise RuntimeError("DATABASE_URL not set")
+dsn = settings.database_url
 
 # 1) URL → 파라미터 안전 파싱
 u = urlsplit(dsn)
